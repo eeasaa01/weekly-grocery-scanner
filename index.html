@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Weekly Grocery Scanner</title>
+<meta name="description" content="Scan grocery price tags, confirm name and price, and track your weekly budget.">
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<style>
+:root{--bg:#f6f7f4;--card:#fff;--ink:#17211a;--muted:#68736b;--green:#16794c;--green2:#0f5f3b;--line:#e2e7e1;--warn:#b42318;--amber:#fff4e5}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;background:var(--bg);color:var(--ink)}
+.wrap{max-width:760px;margin:auto;padding:16px 14px 110px}header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 2px 16px}
+h1{font-size:25px;margin:0}.sub{color:var(--muted);margin-top:4px;font-size:14px}.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;margin:12px 0;box-shadow:0 2px 10px #00000008}
+button{border:0;border-radius:13px;padding:13px 16px;font-weight:700;font-size:16px;cursor:pointer;background:#edf2ee;color:var(--ink)}
+.primary{background:var(--green);color:#fff;width:100%;font-size:18px;padding:17px}.primary:active{background:var(--green2)}
+.lang button{padding:9px 12px}.lang .on{background:var(--ink);color:#fff}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.row{display:flex;gap:10px;align-items:center}.grow{flex:1}
+label{font-size:13px;color:var(--muted);display:block;margin:0 0 6px}input,select{width:100%;padding:12px;border:1px solid var(--line);border-radius:12px;font-size:16px;background:#fff;color:var(--ink)}
+.total{font-size:38px;font-weight:850}.muted{color:var(--muted)}.bar{height:10px;background:#e8ede9;border-radius:99px;overflow:hidden;margin:12px 0}.bar i{display:block;height:100%;background:var(--green);width:0}.bar.over i{background:var(--warn)}
+.item{display:flex;gap:10px;align-items:center;padding:13px 0;border-bottom:1px solid var(--line)}.item:last-child{border:0}.name{font-weight:700}.cat{font-size:12px;color:var(--muted)}
+.qty{display:flex;align-items:center;gap:6px}.qty button{width:34px;height:34px;padding:0;border-radius:10px}.price{font-weight:800;min-width:70px;text-align:end}
+.icon{background:#fff0ef;color:var(--warn);padding:9px 11px}.hidden{display:none!important}.notice{background:var(--amber);border-radius:13px;padding:12px;margin-top:10px}
+dialog{border:0;border-radius:20px;padding:0;width:min(94vw,520px)}dialog::backdrop{background:#0008}.sheet{padding:18px}.sheet h2{margin:0 0 14px}
+.field{margin:12px 0}.actions{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px}img.preview{width:100%;max-height:240px;object-fit:contain;border-radius:14px;background:#111}
+.trip{padding:12px 0;border-bottom:1px solid var(--line)}.trip:last-child{border:0}.small{font-size:13px}.danger{color:var(--warn);font-weight:700}
+@media(max-width:520px){.grid{grid-template-columns:1fr 1fr}.total{font-size:34px}h1{font-size:22px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<div><h1 data-i18n="title">Weekly Grocery Scanner</h1><div class="sub" data-i18n="subtitle">Scan a price tag. Confirm. Stay on budget.</div></div>
+<div class="lang"><button id="enBtn" onclick="setLang('en')">EN</button> <button id="arBtn" onclick="setLang('ar')">عربي</button></div>
+</header>
+
+<section class="card">
+<div class="muted" data-i18n="total">Cart total</div>
+<div class="total" id="total">$0.00</div>
+<div class="bar" id="bar"><i></i></div>
+<div class="row"><span class="grow" id="remaining"></span><span id="count" class="muted"></span></div>
+<div class="grid" style="margin-top:14px">
+<div><label data-i18n="budget">Weekly budget ($)</label><input id="budget" type="number" min="0" step="1" inputmode="decimal" onchange="saveSettings()"></div>
+<div><label data-i18n="tax">Estimated tax (%)</label><input id="tax" type="number" min="0" step="0.1" inputmode="decimal" onchange="saveSettings()"></div>
+</div>
+</section>
+
+<section class="card">
+<button class="primary" onclick="document.getElementById('photo').click()">📷 <span data-i18n="scan">Scan price tag / receipt</span></button>
+<input id="photo" class="hidden" type="file" accept="image/*" capture="environment" onchange="scanPhoto(this.files[0])">
+<div id="scanStatus" class="notice hidden"></div>
+<div class="grid" style="margin-top:10px">
+<button onclick="openItem()">＋ <span data-i18n="manual">Add manually</span></button>
+<button onclick="finishTrip()">✓ <span data-i18n="finish">Finish trip</span></button>
+</div>
+<p class="small muted" data-i18n="ocrNote">OCR runs in your browser. Always confirm the name and price before adding.</p>
+</section>
+
+<section class="card">
+<h2 data-i18n="cart">Current cart</h2>
+<div id="items"></div>
+<p id="empty" class="muted" data-i18n="empty">Your cart is empty. Scan your first item.</p>
+</section>
+
+<section class="card">
+<h2 data-i18n="history">Past weeks</h2>
+<div id="trips"></div>
+<p id="noTrips" class="muted" data-i18n="noTrips">No saved trips yet.</p>
+</section>
+</div>
+
+<dialog id="itemDialog"><div class="sheet">
+<h2 id="dialogTitle">Confirm item</h2>
+<img id="preview" class="preview hidden" alt="">
+<div class="field"><label data-i18n="product">Product name</label><input id="fName" autocomplete="off"></div>
+<div class="grid">
+<div class="field"><label data-i18n="price">Price ($)</label><input id="fPrice" type="number" min="0" step="0.01" inputmode="decimal"></div>
+<div class="field"><label data-i18n="qty">Quantity</label><input id="fQty" type="number" min="1" step="1" value="1"></div>
+</div>
+<div class="field"><label data-i18n="category">Category</label><select id="fCat"></select></div>
+<div id="rawText" class="small muted"></div>
+<div class="actions"><button onclick="closeDialog()" data-i18n="cancel">Cancel</button><button class="primary" style="padding:13px" onclick="saveItem()" data-i18n="add">Add to cart</button></div>
+</div></dialog>
+
+<script>
+const I={
+en:{title:"Weekly Grocery Scanner",subtitle:"Scan a price tag. Confirm. Stay on budget.",total:"Cart total",budget:"Weekly budget ($)",tax:"Estimated tax (%)",scan:"Scan price tag / receipt",manual:"Add manually",finish:"Finish trip",ocrNote:"OCR runs in your browser. Always confirm the name and price before adding.",cart:"Current cart",empty:"Your cart is empty. Scan your first item.",history:"Past weeks",noTrips:"No saved trips yet.",product:"Product name",price:"Price ($)",qty:"Quantity",category:"Category",cancel:"Cancel",add:"Add to cart",confirm:"Confirm scanned item",edit:"Edit item",reading:"Reading image… this can take a few seconds.",found:"Found a price. Please confirm it.",notFound:"Could not read a price clearly. Enter it manually.",left:"left of budget",over:"over budget",items:"items",copy:"Copy to cart",store:"Store name (optional)",saved:"Trip saved.",need:"Enter a product name and a valid price.",cats:["Produce","Meat & Seafood","Dairy & Eggs","Bakery","Pantry","Frozen","Drinks","Snacks","Household","Other"]},
+ar:{title:"ماسح مشتريات الأسبوع",subtitle:"صوّر بطاقة السعر، أكّد، وحافظ على ميزانيتك.",total:"إجمالي السلة",budget:"ميزانية الأسبوع ($)",tax:"ضريبة تقديرية (%)",scan:"صوّر السعر / الفاتورة",manual:"إضافة يدوية",finish:"إنهاء التسوق",ocrNote:"القراءة تتم داخل متصفحك. أكّد الاسم والسعر دائمًا قبل الإضافة.",cart:"السلة الحالية",empty:"سلتك فاضية. صوّر أول منتج.",history:"الأسابيع السابقة",noTrips:"لا توجد رحلات محفوظة بعد.",product:"اسم المنتج",price:"السعر ($)",qty:"الكمية",category:"التصنيف",cancel:"إلغاء",add:"أضف للسلة",confirm:"تأكيد المنتج",edit:"تعديل المنتج",reading:"جاري قراءة الصورة… ممكن تاخد ثواني.",found:"لقينا سعر. من فضلك أكّده.",notFound:"ما قدرناش نقرأ السعر بوضوح. دخّله يدويًا.",left:"متبقي من الميزانية",over:"فوق الميزانية",items:"منتج",copy:"انسخ للسلة",store:"اسم المتجر (اختياري)",saved:"تم حفظ الرحلة.",need:"دخّل اسم المنتج وسعر صحيح.",cats:["خضار وفاكهة","لحوم ومأكولات بحرية","ألبان وبيض","مخبوزات","مؤن","مجمدات","مشروبات","سناكس","منزل","أخرى"]}};
+let lang=localStorage.getItem("wgs-lang")||"en";
+let items=JSON.parse(localStorage.getItem("wgs-items")||"[]");
+let trips=JSON.parse(localStorage.getItem("wgs-trips")||"[]");
+let settings=JSON.parse(localStorage.getItem("wgs-settings")||'{"budget":100,"tax":0}');
+let editing=null;
+const $=id=>document.getElementById(id), money=n=>"$"+n.toFixed(2), t=k=>I[lang][k];
+function persist(){localStorage.setItem("wgs-items",JSON.stringify(items));localStorage.setItem("wgs-trips",JSON.stringify(trips));localStorage.setItem("wgs-settings",JSON.stringify(settings))}
+function setLang(l){lang=l;localStorage.setItem("wgs-lang",l);document.documentElement.lang=l;document.documentElement.dir=l==="ar"?"rtl":"ltr";
+document.querySelectorAll("[data-i18n]").forEach(e=>e.textContent=t(e.dataset.i18n));
+$("enBtn").className=l==="en"?"on":"";$("arBtn").className=l==="ar"?"on":"";
+$("fCat").innerHTML=I[lang].cats.map((c,i)=>`<option value="${i}">${c}</option>`).join("");render()}
+function totals(){const sub=items.reduce((s,x)=>s+x.price*x.qty,0);return{sub,total:sub*(1+(+settings.tax||0)/100)}}
+function render(){const{sub,total}=totals(),budget=+settings.budget||0,left=budget-total;
+$("budget").value=settings.budget;$("tax").value=settings.tax;$("total").textContent=money(total);
+$("remaining").innerHTML=budget?`<b class="${left<0?"danger":""}">${money(Math.abs(left))}</b> ${left<0?t("over"):t("left")}`:"";
+$("count").textContent=items.reduce((s,x)=>s+x.qty,0)+" "+t("items");
+$("bar").className="bar"+(left<0?" over":"");$("bar").firstElementChild.style.width=budget?Math.min(100,total/budget*100)+"%":"0";
+$("empty").classList.toggle("hidden",items.length>0);
+$("items").innerHTML=items.map((x,i)=>`<div class="item"><div class="grow"><div class="name">${esc(x.name)}</div><div class="cat">${I[lang].cats[x.cat]||I[lang].cats[9]} · ${money(x.price)}</div></div>
+<div class="qty"><button onclick="changeQty(${i},-1)">−</button><b>${x.qty}</b><button onclick="changeQty(${i},1)">+</button></div>
+<div class="price">${money(x.price*x.qty)}</div><button onclick="openItem(${i})">✎</button><button class="icon" onclick="removeItem(${i})">×</button></div>`).join("");
+$("noTrips").classList.toggle("hidden",trips.length>0);
+$("trips").innerHTML=trips.map((tr,i)=>`<div class="trip row"><div class="grow"><b>${esc(tr.store||new Date(tr.date).toLocaleDateString(lang==="ar"?"ar-EG":"en-US"))}</b><div class="small muted">${new Date(tr.date).toLocaleString(lang==="ar"?"ar-EG":"en-US")} · ${tr.items.length} ${t("items")}</div></div><b>${money(tr.total)}</b><button onclick="copyTrip(${i})">${t("copy")}</button></div>`).join("");
+persist()}
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+function saveSettings(){settings={budget:+$("budget").value||0,tax:+$("tax").value||0};render()}
+function changeQty(i,d){items[i].qty=Math.max(1,items[i].qty+d);render()}
+function removeItem(i){items.splice(i,1);render()}
+function openItem(i=null,prefill=null){editing=i;const x=i!==null?items[i]:(prefill||{name:"",price:"",qty:1,cat:9});
+$("dialogTitle").textContent=prefill?t("confirm"):(i!==null?t("edit"):t("manual"));
+$("fName").value=x.name||"";$("fPrice").value=x.price||"";$("fQty").value=x.qty||1;$("fCat").value=x.cat??9;
+$("rawText").textContent=prefill?.raw?("OCR: "+prefill.raw.slice(0,220)):"";
+$("itemDialog").showModal();setTimeout(()=>$("fName").focus(),50)}
+function closeDialog(){$("itemDialog").close();$("preview").classList.add("hidden")}
+function saveItem(){const name=$("fName").value.trim(),price=parseFloat($("fPrice").value),qty=Math.max(1,parseInt($("fQty").value)||1);
+if(!name||!(price>=0)){alert(t("need"));return}
+const x={name,price,qty,cat:+$("fCat").value};
+if(editing!==null)items[editing]=x;else items.push(x);
+closeDialog();render()}
+function finishTrip(){if(!items.length)return;const store=prompt(t("store"))||"";const{total}=totals();
+trips.unshift({date:new Date().toISOString(),store,items:JSON.parse(JSON.stringify(items)),total});items=[];render();alert(t("saved"))}
+function copyTrip(i){items.push(...JSON.parse(JSON.stringify(trips[i].items)));render();window.scrollTo({top:0,behavior:"smooth"})}
+function parseOCR(text){
+const clean=text.replace(/,/g,".").replace(/[Oo](?=\d)|(?<=\d)[Oo]/g,"0");
+const prices=[...clean.matchAll(/\$\s*(\d{1,4}(?:\.\d{2})?)|(?<!\d)(\d{1,4}\.\d{2})(?!\d)/g)].map(m=>parseFloat(m[1]||m[2])).filter(n=>n>0&&n<10000);
+const lines=clean.split(/\n+/).map(s=>s.trim()).filter(Boolean);
+const bad=/total|subtotal|tax|change|cash|visa|mastercard|unit price|per lb|per oz|save|sale|each|الإجمالي|المجموع|ضريبة/i;
+let nameLines=lines.filter(s=>!bad.test(s)&&!/^\$?\d+(\.\d+)?$/.test(s)&&/[A-Za-z\u0600-\u06FF]{2,}/.test(s));
+let name=(nameLines.sort((a,b)=>b.length-a.length)[0]||"").replace(/\$\s*\d+(\.\d{2})?/g,"").replace(/\s+/g," ").trim().slice(0,70);
+const price=prices.length?Math.max(...prices.filter(p=>p<1000)): "";
+return{name,price,qty:1,cat:guessCat(name),raw:text}}
+function guessCat(name){const s=name.toLowerCase();
+if(/milk|cheese|egg|yogurt|butter|حليب|جبن|بيض/.test(s))return 2;
+if(/chicken|beef|meat|fish|shrimp|دجاج|لحم|سمك/.test(s))return 1;
+if(/bread|bun|cake|خبز/.test(s))return 3;
+if(/apple|banana|tomato|potato|onion|lettuce|تفاح|موز|طماطم/.test(s))return 0;
+if(/juice|soda|water|coffee|tea|عصير|قهوة/.test(s))return 6;
+if(/frozen|ice cream|مجمد/.test(s))return 5;
+return 9}
+async function scanPhoto(file){if(!file)return;const status=$("scanStatus");status.classList.remove("hidden");status.textContent=t("reading");
+const url=URL.createObjectURL(file);$("preview").src=url;$("preview").classList.remove("hidden");
+try{const result=await Tesseract.recognize(file,"eng+ara",{logger:()=>{}});
+const parsed=parseOCR(result.data.text||"");
+status.textContent=parsed.price!==""?t("found"):t("notFound");
+openItem(null,parsed);
+}catch(e){status.textContent=t("notFound");openItem(null,{name:"",price:"",qty:1,cat:9,raw:""})}
+$("photo").value=""}
+setLang(lang);
+</script>
+</body>
+</html>
